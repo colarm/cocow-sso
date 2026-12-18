@@ -50,30 +50,43 @@ jobs:
        (github.event_name == 'push' && vars.COCOW_AUTO_DEPLOY == 'true'))
     needs: build
     runs-on: ubuntu-latest
-    environment: Cocow-Recovery
+    environment: Cocow
     concurrency:
       group: recovery-sso
       cancel-in-progress: false
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: images-${{ needs.build.outputs.release }}
           path: ${{ runner.temp }}/bundle
-      - name: Stream to the restored host
+      - name: Remember the server public key between deployments
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/cocow-known-hosts
+          key: cocow-ssh-host-v1
+      - name: Deliver to the configured server
         env:
-          HOST: ${{ secrets.RECOVERY_HOST }}
-          PORT: ${{ secrets.RECOVERY_PORT || '22' }}
-          DEPLOY_USER: ${{ secrets.RECOVERY_USER }}
-          KEY: ${{ secrets.RECOVERY_SSH_KEY }}
-          HOST_KEYS: ${{ secrets.RECOVERY_KNOWN_HOSTS }}
+          HOST: ${{ secrets.SSH_HOST }}
+          DEPLOY_USER: ${{ secrets.SSH_USERNAME }}
+          KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           RELEASE: ${{ needs.build.outputs.release }}
         run: |
           set -euo pipefail
           umask 077
-          test -n "$HOST" && test -n "$DEPLOY_USER" || exit 1
-          printf '%s\n' "$KEY" > "$RUNNER_TEMP/recovery-key"
-          printf '%s\n' "$HOST_KEYS" > "$RUNNER_TEMP/recovery-hosts"
-          ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-            -o UserKnownHostsFile="$RUNNER_TEMP/recovery-hosts" \
-            -i "$RUNNER_TEMP/recovery-key" -p "$PORT" -- "$DEPLOY_USER@$HOST" \
-            "bash /opt/cocow/receive.sh sso $RELEASE" < "$RUNNER_TEMP/bundle/images.tar.gz"
+          : "${HOST:?Missing SSH_HOST secret in Cocow}"
+          : "${DEPLOY_USER:?Missing SSH_USERNAME secret in Cocow}"
+          : "${KEY:?Missing SSH_PRIVATE_KEY secret in Cocow}"
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/cocow-key"
+          # Send the release's deployment script as a command, leaving stdin for the image.
+          script=$(tr -d '\r' < .github/deploy.sh | base64 -w0)
+          [[ $RELEASE =~ ^[0-9a-f]{40}-[0-9]+-[0-9]+$ ]] || exit 2
+          # Keep the actual SSH_HOST out of the cached public key file.
+          ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+            -o HostKeyAlias=cocow-deploy -o CheckHostIP=no \
+            -o UserKnownHostsFile="$RUNNER_TEMP/cocow-known-hosts" \
+            -i "$RUNNER_TEMP/cocow-key" -p 22 -- "$DEPLOY_USER@$HOST" \
+            "exec bash -c \"\$(echo '$script' | base64 -d)\" -- '$RELEASE'" \
+            < "$RUNNER_TEMP/bundle/images.tar.gz"
