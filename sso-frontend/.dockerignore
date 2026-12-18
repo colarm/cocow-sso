@@ -1,0 +1,12 @@
+node_modules
+dist
+target
+.git
+.env
+.env.*
+keys
+*.pem
+*.key
+*.log
+*.dump
+*.sql.gz

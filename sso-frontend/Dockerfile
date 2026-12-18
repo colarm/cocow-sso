@@ -1,15 +1,14 @@
-# Stage 1: Build Vue app
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 WORKDIR /app
-COPY package*.json ./
-RUN npm install
+COPY package.json package-lock.json ./
+RUN npm ci
 COPY . .
 RUN npm run build
 
-# Stage 2: Serve static files (API proxy handled by cocow-gate nginx)
-FROM node:20-alpine
+FROM node:22-alpine
 WORKDIR /app
-RUN npm install -g serve
+RUN npm install -g serve@14.2.4
 COPY --from=builder /app/dist /app/dist
+USER node
 EXPOSE 8080
 CMD ["serve", "-s", "/app/dist", "-l", "8080"]
